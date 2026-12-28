@@ -72,7 +72,6 @@ mentalhealth_app/
 │   │   └── screens/               # Welcome, Login, Signup, Home, Chat, Diary,
 │   │                              # Emotions, WHO-5 Assessment, Settings
 │   └── pubspec.yaml
-├── docs/                          # System design, diagrams & evaluation docs
 └── docker-compose.yml             # PostgreSQL (pgvector) + FastAPI services
 ```
 

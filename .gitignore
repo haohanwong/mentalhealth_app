@@ -31,3 +31,6 @@ Thumbs.db
 .agent/
 .antigravity/
 brain/
+
+# === Local docs / reports ===
+docs/
