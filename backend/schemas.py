@@ -23,6 +23,7 @@ class DiaryBase(BaseModel):
     title: str
     content: str
     mood: Optional[str] = "📝"
+    weather: Optional[str] = "☀️"
     date: datetime
 
 class DiaryCreate(DiaryBase):
@@ -68,14 +69,18 @@ class ChatSession(ChatSessionBase):
     last_message_at: datetime
     message_count: int
     is_active: bool
+    session_emotion: Optional[str] = None
+    session_emoji: Optional[str] = None
+    last_message_preview: Optional[str] = None
+    summary: Optional[str] = None  # AI-generated memory summary
 
     class Config:
         from_attributes = True
 
 # Request and Response Models
 class ChatRequest(BaseModel):
-    message: str
-    session_date: str
+    user_message: str
+    session_id: Optional[int] = None
 
 class ChatResponse(BaseModel):
     status: str   # "ok" | "error" | "alert"
@@ -86,6 +91,7 @@ class DiaryEntry(BaseModel):
     title: str
     content: str
     mood: str
+    weather: str
     date: str  # ISO日期字符串
 
 class SentimentAnalysisRequest(BaseModel):
@@ -108,3 +114,19 @@ class SentimentAnalysisResponse(BaseModel):
     results: List[SentimentResult]
     overall_trend: str
     recommendations: List[str]
+
+# WHO-5 Assessment Schemas
+class WHO5AssessmentBase(BaseModel):
+    score: int
+    answers: List[int]
+
+class WHO5AssessmentCreate(WHO5AssessmentBase):
+    pass
+
+class WHO5Assessment(WHO5AssessmentBase):
+    id: int
+    user_id: int
+    created_at: datetime
+
+    class Config:
+        from_attributes = True

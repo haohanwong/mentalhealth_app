@@ -23,7 +23,7 @@ class ChatProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      _sessions = await ApiService.getChatSessions(user.uid);
+      _sessions = await ApiService.getChatSessions();
       _totalMessages = 0;
       for (var session in _sessions) {
         _totalMessages += (session['message_count'] as int? ?? 0);
@@ -45,7 +45,7 @@ class ChatProvider extends ChangeNotifier {
     if (user == null) return;
 
     try {
-      await ApiService.deleteChatSession(sessionId, user.uid);
+      await ApiService.deleteChatSession(sessionId);
       _sessions.removeWhere((s) => s['id'] == sessionId);
       notifyListeners();
     } catch (e) {

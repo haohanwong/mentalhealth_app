@@ -18,44 +18,73 @@ logging.basicConfig(
 
 load_dotenv()
 
-# Database imports to create tables
+# Database imports and initialization
 from database import engine
+from sqlalchemy import text
 import models
 
-# Routers
-from routers import users, diary, chat
+def init_app_db():
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
+            conn.commit()
+            logging.info("✅ pgvector extension ensured.")
+    except Exception as e:
+        logging.error(f"❌ Failed to create pgvector extension: {e}")
+        # Continue anyway, let it fail at create_all if it's a real issue
+    
+    models.Base.metadata.create_all(bind=engine)
+    logging.info("✅ Database tables created.")
 
-# Create tables
-models.Base.metadata.create_all(bind=engine)
+init_app_db()
+
+# Include routers
+from routers import users, diary, chat, mood, assessments
+from fastapi import Request
+import time
 
 app = FastAPI(title="心理健康助手 API", version="2.0")
 
-# CORS setup - restrict to known frontend origins
-# Update these URLs for production deployment
-ALLOWED_ORIGINS = [
-    "http://localhost:8080",      # Flutter web dev
-    "http://127.0.0.1:8080",
-    "http://localhost:3000",
-    "http://10.0.2.2:8000",       # Android emulator
-    "http://192.168.1.9:8080",    # LAN device
-]
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    start_time = time.time()
+    response = await call_next(request)
+    process_time = (time.time() - start_time) * 1000
+    logging.info(f"==> Request: {request.method} {request.url.path} - Status: {response.status_code} - Time: {process_time:.2f}ms")
+    return response
 
+# CORS setup - allowing all for debugging connectivity
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
+    allow_origins=["*"],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Include routers
+os.makedirs("uploads/avatars", exist_ok=True)
+from fastapi.staticfiles import StaticFiles
+app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+
 app.include_router(users.router, tags=["users"])
 app.include_router(diary.router, tags=["diary"])
 app.include_router(chat.router, tags=["chat"])
+app.include_router(mood.router, tags=["mood"])
+app.include_router(assessments.router, prefix="/assessments", tags=["assessments"])
+
+
+@app.get("/")
+def read_root():
+    return {"message": "Welcome to MindCare API", "status": "active", "version": "2.1"}
 
 @app.get("/health")
 def health_check():
-    return {"status": "healthy", "timestamp": datetime.now().isoformat()}
+    return {
+        "status": "healthy",
+        "timestamp": datetime.now().isoformat(),
+        "server": "MindCare-PostgreSQL-Backend",
+        "debug": "You are connected to the correct Docker container!"
+    }
 
 if __name__ == "__main__":
     import uvicorn

@@ -1,0 +1,25 @@
+# Virtual environments
+venv/
+env/
+.venv/
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment variables (Never bake secrets into images)
+.env
+serviceAccountKey.json
+
+# Build and cache folders
+.hf_cache/
+.pytest_cache/
+logs/
+
+# Git and IDE
+.git/
+.vscode/
+
+# Ignore markdown or docs in context
+*.md

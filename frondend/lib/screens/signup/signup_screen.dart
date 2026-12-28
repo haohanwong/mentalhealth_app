@@ -1,6 +1,8 @@
-// lib/screens/signup/signup_screen.dart
 import 'package:flutter/material.dart';
 import 'components/body.dart';
+import 'package:frondend/components/glassmorphism.dart';
+import 'package:provider/provider.dart';
+import 'package:frondend/providers/theme_provider.dart';
 
 class SignUpScreen extends StatefulWidget {
   const SignUpScreen({super.key});
@@ -35,13 +37,18 @@ class _SignUpScreenState extends State<SignUpScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: Body(
-        nameController: nameController,
-        emailController: emailController,
-        passwordController: passwordController,
-        confirmPasswordController: confirmPasswordController,
-        showSnackBar: showSnackBar,
+    final isDark = Provider.of<ThemeProvider>(context).isDarkMode;
+    return GlassScaffoldBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Body(
+          nameController: nameController,
+          emailController: emailController,
+          passwordController: passwordController,
+          confirmPasswordController: confirmPasswordController,
+          showSnackBar: showSnackBar,
+          isDark: isDark,
+        ),
       ),
     );
   }

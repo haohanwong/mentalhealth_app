@@ -34,16 +34,17 @@ class EmotionClassifier:
             "NATURE_FORCE": {'storm', 'flood', 'fire', 'thunder', 'lightning', 'relentless', 'wreckage', 'shatter', 'crush'},
             "HUMAN_STILLNESS": {'wait', 'breathe', 'stand', 'ritual', 'folds', 'invisible', 'hollow', 'still', 'pause', 'breath', 'pocket', 'listened', 'earbuds'},
             "SOCIAL_WARMTH": {'friend', 'wine', 'snacks', 'laughed', 'together', 'comfort', 'warmth', 'sat', 'embrace', 'share', 'conversation', 'humming', 'barista'},
-            "PROACTIVE_HOPE": {'start', 'plant', 'bloom', 'cleanse', 'resolve', 'future', 'healing', 'climb', 'reach'},
+            "PROACTIVE_HOPE": {'start', 'plant', 'bloom', 'cleanse', 'resolve', 'future', 'healing', 'climb', 'reach', 'better', 'hope', 'tomorrow'},
             "NOSTALGIC_RECALL": {'old', 'college', 'dorm', 'song', 'memory', 'years', 'back', 'past', 'once'},
-            "ABSTRACT_UNCERTAINTY": {'odd', 'funny', 'ritual', 'invisible', 'things', 'folds', 'somehow', 'perhaps', 'sometimes', 'maybe'}
+            "ABSTRACT_UNCERTAINTY": {'odd', 'funny', 'ritual', 'invisible', 'things', 'folds', 'somehow', 'perhaps', 'sometimes', 'maybe'},
+            "STRESS_OVERWHELM": {'exhausting', 'overwhelmed', 'deadline', 'deadlines', 'busy', 'tired', 'pressure', 'anxious', 'distracted', 'chaos', 'workload'}
         }
         
         self.abstract_terms = {'things', 'invisible', 'time', 'life', 'folds', 'odd', 'ritual', 'somewhere', 'beyond', 'essence', 'merely', 'sometimes'}
         self.third_person = {'he', 'his', 'him', 'she', 'her', 'hers', 'they', 'them', 'their'}
         self.feeling_verbs = {'felt', 'thought', 'seemed', 'wondered', 'looking', 'seeming', 'listened'}
 
-        print("[OK] EmotionClassifier V3.3 (Dimension Unbound) Initialized")
+        print("[OK] EmotionClassifier V3.4 (Stress Aware) Initialized")
 
     def _calculate_polarity_batch(self, texts):
         vader_compounds = [self.sentiment_analyzer.polarity_scores(t)['compound'] for t in texts]
@@ -70,7 +71,7 @@ class EmotionClassifier:
     def _apply_polarity_rules(self, polarity, base_logits):
         effects = {l: 0.0 for l in self.custom_labels}
         effects['joy'] += polarity * 6.0; effects['love'] += polarity * 5.0
-        effects['sadness'] -= polarity * 5.0; effects['anger'] -= polarity * 6.0; effects['fear'] -= polarity * 4.0
+        effects['sadness'] -= polarity * 6.0; effects['anger'] -= polarity * 5.0; effects['fear'] -= polarity * 4.0
         if polarity < -0.3:
             for pos_e in ['joy', 'love']:
                 if base_logits[pos_e] > 1.2: effects[pos_e] -= (abs(polarity) * 12.0)
@@ -86,7 +87,6 @@ class EmotionClassifier:
         if words & self.imagery_roles['ABSTRACT_UNCERTAINTY']:
             effects['fear'] -= 8.0; effects['surprise'] += 3.0; effects['sadness'] += 0.5
         if words & self.imagery_roles['NATURE_PASSIVE']:
-            # Passive nature contributes more to MELANCHOLY/PEACE than raw sadness
             effects['sadness'] += 0.3; effects['joy'] += 0.4; effects['anger'] -= 5.0; effects['fear'] -= 4.0
         if words & self.imagery_roles['HUMAN_STILLNESS']:
             effects['fear'] -= 4.0; effects['anger'] -= 4.0; effects['sadness'] += 0.2
@@ -94,6 +94,12 @@ class EmotionClassifier:
             effects['fear'] += 2.0; effects['surprise'] += 1.5
         if words & self.imagery_roles['SOCIAL_WARMTH']:
             effects['love'] += 2.0; effects['joy'] += 1.5; effects['anger'] -= 3.0
+        if words & self.imagery_roles['STRESS_OVERWHELM']:
+            # Stress is active negative energy
+            effects['fear'] += 4.0; effects['sadness'] += 3.0; effects['joy'] -= 6.0; effects['love'] -= 4.0
+        if words & self.imagery_roles['PROACTIVE_HOPE']:
+            # Hope is positive but shouldn't overwrite deep trauma unless very strong
+            effects['joy'] += 1.5; effects['fear'] -= 2.0; effects['sadness'] -= 1.0
         return effects
 
     def _apply_perspective_rules(self, words, polarity):
@@ -137,13 +143,13 @@ class EmotionClassifier:
             raw_arousal = max(current_dist['fear'], current_dist['anger'], current_dist['surprise'])
             arousal_mod = 0.0
             if words & (self.imagery_roles['NATURE_PASSIVE'] | self.imagery_roles['HUMAN_STILLNESS']): 
-                arousal_mod -= 0.6 # Stronger dampening
+                arousal_mod -= 0.6 
             if words & self.imagery_roles['NATURE_FORCE']: arousal_mod += 0.5
             arousal = max(0.0, min(1.0, raw_arousal + arousal_mod))
 
             weight = float(len(sent))
-            if idx == 0: weight *= 1.2
-            if idx == len(sentences) - 1 and not (words & self.abstract_terms): weight *= 1.8
+            if idx == 0: weight *= 1.1 # Reduced from 1.2
+            if idx == len(sentences) - 1 and not (words & self.abstract_terms): weight *= 1.3 # Reduced from 1.8
             if words & self.abstract_terms: weight *= 0.3
             
             total_weight += weight
@@ -153,10 +159,16 @@ class EmotionClassifier:
             if idx >= last_chunk_start: window_dists.append(current_dist)
 
         global_dist = {k: v / total_weight for k, v in weighted_global_dist.items()}
-        if window_dists:
+        # --- WINDOW SMOOTHING (Only for long texts) ---
+        if len(sentences) > 5 and window_dists:
             win_avg = {l: sum(d[l] for d in window_dists) / len(window_dists) for l in self.custom_labels}
             if self._calculate_entropy(win_avg) < 0.7:
-                for l in self.custom_labels: global_dist[l] = (global_dist[l] * 0.4) + (win_avg[l] * 0.6)
+                # For long texts, the ending carries more "summary" weight
+                for l in self.custom_labels: global_dist[l] = (global_dist[l] * 0.6) + (win_avg[l] * 0.4)
+        elif len(sentences) > 1 and window_dists:
+            # For short texts, keep ending weight very mild to avoid skewing
+            win_avg = {l: sum(d[l] for d in window_dists) / len(window_dists) for l in self.custom_labels}
+            for l in self.custom_labels: global_dist[l] = (global_dist[l] * 0.85) + (win_avg[l] * 0.15)
 
         norm_global = {k: v / sum(global_dist.values()) for k, v in global_dist.items()}
         avg_v = weighted_val / total_weight

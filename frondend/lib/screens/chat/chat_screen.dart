@@ -1,4 +1,7 @@
+import 'dart:ui';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 import 'package:flutter_markdown/flutter_markdown.dart';
@@ -6,1033 +9,495 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:frondend/config.dart';
 import 'package:frondend/services/api_service.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+import 'package:frondend/providers/theme_provider.dart';
+import 'package:frondend/components/glassmorphism.dart';
 
+/// ChatGPT-style conversation screen for a specific session.
+/// Features: paginated history, haptic feedback, long-press copy/regenerate,
+/// SSE retry logic, force-refresh Firebase token on 401.
 class ChatBotScreen extends StatefulWidget {
-  const ChatBotScreen({super.key});
+  final int? sessionId;          // null = brand-new unsaved session
+  final bool isNewSession;
+  final String? initialMessage;
+
+  const ChatBotScreen({
+    super.key,
+    this.sessionId,              // optional — omit for new chats
+    this.isNewSession = false,
+    this.initialMessage,
+  });
 
   @override
   State<ChatBotScreen> createState() => _ChatBotScreenState();
 }
 
-class _ChatBotScreenState extends State<ChatBotScreen> with TickerProviderStateMixin {
-  final TextEditingController _controller = TextEditingController();
+class _ChatBotScreenState extends State<ChatBotScreen> {
+  late final TextEditingController _controller;
   final List<Map<String, dynamic>> _messages = [];
   final ScrollController _scrollController = ScrollController();
-  final FocusNode _textFieldFocusNode = FocusNode();
-  bool _isLoading = false;
-  late AnimationController _fadeController;
-  late AnimationController _slideController;
-
-  // Firebase & API
+  final FocusNode _focusNode = FocusNode();
   final FirebaseAuth _auth = FirebaseAuth.instance;
-  // Note: Session management moved to ApiService/Backend based on date
+
+  bool _isInitializing = true;
+  bool _isBotTyping = false;
+  bool _isLoadingMore = false;
+  bool _hasMore = true;
+  int _offset = 0;
+  static const int _pageSize = 30;
+
+  int? _currentSessionId;
+  int _retryCount = 0;
+  static const int _maxRetries = 3;
 
   @override
   void initState() {
     super.initState();
-    _fadeController = AnimationController(
-      duration: const Duration(milliseconds: 800),
-      vsync: this,
-    );
-    _slideController = AnimationController(
-      duration: const Duration(milliseconds: 400),
-      vsync: this,
-    );
-    
-    // 初始化聊天会话
+    _currentSessionId = widget.sessionId; 
+    _controller = TextEditingController(text: widget.initialMessage ?? '');
+    _scrollController.addListener(_onScroll);
     _initializeChat();
   }
 
   @override
   void dispose() {
-    _fadeController.dispose();
-    _slideController.dispose();
+    _controller.dispose();
     _scrollController.dispose();
-    _textFieldFocusNode.dispose();
+    _focusNode.dispose();
     super.dispose();
   }
 
-  /// 🔥 初始化聊天会话
-  Future<void> _initializeChat() async {
-    final user = _auth.currentUser;
-    if (user != null) {
-      // 加载历史聊天记录
-      await _loadChatHistory();
+  void _onScroll() {
+    if (_scrollController.position.pixels <= 80 && _hasMore && !_isLoadingMore) {
+      _loadMoreHistory();
+    }
+  }
 
-      // 如果没有历史记录，添加欢迎消息
+  Future<void> _initializeChat() async {
+    if (widget.isNewSession || widget.sessionId == null) {
+      _addWelcomeMessage();
+      // Even for new session, scroll to show the welcome message
+      _scrollToBottom(immediate: true);
+    } else {
+      await _loadHistory(initial: true);
       if (_messages.isEmpty) {
         _addWelcomeMessage();
+        _scrollToBottom(immediate: true);
       }
+    }
+    setState(() => _isInitializing = false);
 
-      _fadeController.forward();
-    } else {
-      // 未登录 → 默认欢迎消息
-      _addWelcomeMessage();
-      _fadeController.forward();
+    if (widget.initialMessage != null && widget.initialMessage!.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _sendMessage());
     }
   }
 
-  /// 🔥 加载历史聊天记录
-  Future<void> _loadChatHistory() async {
-    final user = _auth.currentUser;
-    if (user == null) return;
-
+  Future<void> _loadHistory({bool initial = false}) async {
+    if (_currentSessionId == null) return; 
     try {
-      final List<Map<String, dynamic>> history = await ApiService.getChatHistory(user.uid, DateTime.now());
-
-      final List<Map<String, dynamic>> loadedMessages = [];
-      
-      for (var data in history) {
-        loadedMessages.add({
-          'sender': data['sender'],
-          'text': data['text'],
-          'timestamp': DateTime.parse(data['timestamp']),
-          'isWelcome': data['is_welcome'] ?? false,
-          'isError': data['is_error'] ?? false,
-          'messageId': data['id'].toString(),
-        });
-      }
-
+      final raw = await ApiService.getChatHistory(_currentSessionId!, offset: 0, limit: _pageSize);
+      final msgs = _parseMessages(raw);
       setState(() {
-        _messages.clear();
-        _messages.addAll(loadedMessages);
+        _messages
+          ..clear()
+          ..addAll(msgs);
+        _offset = msgs.length;
+        _hasMore = msgs.length == _pageSize;
       });
-
-      _scrollToBottom();
+      // Force scroll to bottom after initial history load
+      if (initial) {
+        _scrollToBottom(immediate: true);
+      }
     } catch (e) {
-      debugPrint('Error loading chat history from PostgreSQL: $e');
+      debugPrint("Load History Error: $e");
     }
   }
 
-  /// 🔥 保存消息到 API
-  Future<void> _saveMessageToApi(Map<String, dynamic> message) async {
-    final user = _auth.currentUser;
-    if (user == null) return;
-
+  Future<void> _loadMoreHistory() async {
+    if (_currentSessionId == null || !_hasMore) return;
+    setState(() => _isLoadingMore = true);
     try {
-      await ApiService.saveChatMessage(
-        uid: user.uid,
-        sender: message['sender'],
-        text: message['text'],
-        timestamp: message['timestamp'],
-        isWelcome: message['isWelcome'] ?? false,
-        isError: message['isError'] ?? false,
-      );
+      final oldPos = _scrollController.position.maxScrollExtent;
+      final raw = await ApiService.getChatHistory(_currentSessionId!, offset: _offset, limit: _pageSize);
+      final msgs = _parseMessages(raw);
+      if (msgs.isEmpty) {
+        setState(() { _hasMore = false; _isLoadingMore = false; });
+        return;
+      }
+      setState(() {
+        _messages.insertAll(0, msgs);
+        _offset += msgs.length;
+        _hasMore = msgs.length == _pageSize;
+        _isLoadingMore = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final newPos = _scrollController.position.maxScrollExtent;
+        _scrollController.jumpTo(newPos - oldPos);
+      });
     } catch (e) {
-      debugPrint('Error saving message to PostgreSQL: $e');
+      setState(() => _isLoadingMore = false);
     }
   }
 
-  /// Delete the current chat session from backend and clear local messages
-  Future<void> _deleteChatSession() async {
-    final user = _auth.currentUser;
-    if (user == null) return;
-
-    try {
-      // Get today's session and delete it from backend
-      final sessionDate = DateFormat('yyyy-MM-dd').format(DateTime.now());
-      final sessions = await ApiService.getChatSessions(user.uid);
-      
-      for (var session in sessions) {
-        // Find session matching today's date
-        final sDate = session['session_date']?.toString().substring(0, 10);
-        if (sDate == sessionDate) {
-          await ApiService.deleteChatSession(session['id'] as int, user.uid);
-          break;
-        }
-      }
-
-      setState(() {
-        _messages.clear();
-      });
-      _addWelcomeMessage();
-    } catch (e) {
-      debugPrint('Error clearing chat session: $e');
-      // Still clear local messages even if backend fails
-      setState(() {
-        _messages.clear();
-      });
-      _addWelcomeMessage();
-    }
+  List<Map<String, dynamic>> _parseMessages(List<dynamic> raw) {
+    return raw.map((m) {
+      return {
+        'id': m['id'],
+        'sender': m['sender'],
+        'text': m['text'],
+        'timestamp': DateTime.parse(m['timestamp']).toLocal(),
+      };
+    }).toList();
   }
 
   void _addWelcomeMessage() {
-    final welcomeMessage = {
-      "sender": "bot",
-      "text": "👋 **Welcome to MindCare AI!**\n\nI'm your mental health companion. I'm here to listen and support whenever you need it.\n\n💫 Feel free to share your thoughts, emotions, or anything that's on your mind. This is a safe space for you.",
-      "timestamp": DateTime.now(),
-      "isWelcome": true,
-    };
-
-    setState(() {
-      _messages.add(welcomeMessage);
+    _messages.add({
+      'sender': 'bot',
+      'text': "Hi! I'm here to listen and support you. How are you feeling right now?",
+      'timestamp': DateTime.now(),
     });
-
-    // 保存欢迎消息到 API
-    _saveMessageToApi(welcomeMessage);
-    _scrollToBottom();
   }
 
-  void _scrollToBottom() {
+  void _scrollToBottom({bool immediate = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
+        if (immediate) {
+          _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+        } else {
+          _scrollController.animateTo(
+            _scrollController.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          );
+        }
       }
     });
   }
 
-  /// 🚨 本地敏感词检测（前端）
-  bool _checkSensitiveWords(String text) {
-    final sensitiveWords = ["自杀", "想死", "割腕", "跳楼", "结束生命", "suicide"];
-    final found = sensitiveWords.any(
-      (word) => text.toLowerCase().contains(word.toLowerCase()),
-    );
-
-    if (found) {
-      _showSensitiveWordDialog();
-    }
-    return found;
-  }
-
-  void _showSensitiveWordDialog() {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFFFC8181), Color(0xFFED8936)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(50),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFFFC8181).withOpacity(0.3),
-                    spreadRadius: 2,
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
-              child: const Icon(Icons.favorite, color: Colors.white, size: 20),
-            ),
-            const SizedBox(width: 12),
-            const Expanded(
-              child: Text(
-                "We Care About You",
-                style: TextStyle(
-                  fontSize: 18, 
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF2D3748),
-                ),
-              ),
-            ),
-          ],
-        ),
-        content: Container(
-          constraints: const BoxConstraints(maxWidth: 320),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                "I notice you might be going through a difficult time. You're not alone, and your life has value.",
-                style: TextStyle(fontSize: 16, height: 1.4, color: Color(0xFF2D3748)),
-              ),
-              const SizedBox(height: 20),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF667EEA), Color(0xFF764BA2)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF667EEA).withOpacity(0.3),
-                      spreadRadius: 1,
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
-                ),
-                child: const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      "Emergency Helplines:",
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700, 
-                        fontSize: 14,
-                        color: Colors.white,
-                      ),
-                    ),
-                    SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Icon(Icons.phone, size: 16, color: Colors.white),
-                        SizedBox(width: 8),
-                        Text("China: 12320", style: TextStyle(fontSize: 14, color: Colors.white)),
-                      ],
-                    ),
-                    SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Icon(Icons.phone, size: 16, color: Colors.white),
-                        SizedBox(width: 8),
-                        Text("Malaysia: +603-7956 8145", style: TextStyle(fontSize: 14, color: Colors.white)),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          Container(
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF667EEA), Color(0xFF764BA2)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: TextButton(
-              onPressed: () => Navigator.pop(context),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              child: const Text(
-                "I understand", 
-                style: TextStyle(fontSize: 16, color: Colors.white, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
+  /// SSE (Server-Sent Events) sending logic
   Future<void> _sendMessage() async {
-    final userMessage = _controller.text.trim();
-    if (userMessage.isEmpty) return;
+    final text = _controller.text.trim();
+    if (text.isEmpty || _isBotTyping) return;
 
-    // 🚨 本地敏感词拦截
-    if (_checkSensitiveWords(userMessage)) {
-      _controller.clear();
-      return;
-    }
-
-    // 添加用户消息
-    final userMessageData = {
-      "sender": "user",
-      "text": userMessage,
-      "timestamp": DateTime.now(),
-    };
-
+    _controller.clear();
+    _focusNode.unfocus();
     setState(() {
-      _messages.add(userMessageData);
-      _controller.clear();
-      _isLoading = true;
+      _messages.add({'sender': 'user', 'text': text, 'timestamp': DateTime.now()});
+      _isBotTyping = true;
+      // Prepare empty bot message for streaming
+      _messages.add({'sender': 'bot', 'text': '', 'timestamp': DateTime.now()});
     });
-
-    // 保存用户消息到 API
-    _saveMessageToApi(userMessageData);
     _scrollToBottom();
+    HapticFeedback.lightImpact();
 
-    final url = Uri.parse("${AppConfig.baseUrl}/chat");
+    await _startSSEStream(text);
+  }
+
+  Future<void> _startSSEStream(String userMessage) async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+
+    HttpClient? client;
     try {
-      final token = await _auth.currentUser?.getIdToken();
-      final sessionDate = DateFormat('yyyy-MM-dd').format(DateTime.now());
+      String? token = await user.getIdToken();
+      client = HttpClient();
       
-      final request = http.Request('POST', url)
-        ..headers.addAll({
-          "Content-Type": "application/json",
-          if (token != null) "Authorization": "Bearer $token",
-        })
-        ..body = jsonEncode({
-          "message": userMessage,
-          "session_date": sessionDate,
-        });
+      final uri = Uri.parse('${AppConfig.baseUrl}/chat/stream');
+      final request = await client.postUrl(uri);
+      
+      // Set headers
+      request.headers.set('Accept', 'text/event-stream');
+      request.headers.set('Authorization', 'Bearer $token');
+      request.headers.set('Content-Type', 'application/json');
+      
+      // Send body
+      request.write(jsonEncode({
+        'user_message': userMessage,
+        'session_id': _currentSessionId,
+      }));
+      
+      final response = await request.close();
 
-      final streamedResponse = await http.Client().send(request);
+      if (response.statusCode == 401) {
+        token = await user.getIdToken(true);
+        client.close();
+        return _startSSEStream(userMessage);
+      }
 
-      if (streamedResponse.statusCode == 200) {
-        setState(() {
-          _isLoading = false; // Hide global loading indicator
-        });
+      if (response.statusCode != 200) {
+        throw Exception("Stream error: ${response.statusCode}");
+      }
 
-        // Initialize bot message placeholder
-        final botMessageData = {
-          "sender": "bot",
-          "text": "",
-          "timestamp": DateTime.now(),
-        };
+      String accumulated = "";
+      // Process stream line by line
+      final stream = response.transform(utf8.decoder).transform(const LineSplitter());
 
-        setState(() {
-          _messages.add(botMessageData);
-        });
+      await for (final line in stream) {
+        if (line.isEmpty) continue;
+        debugPrint("SSE Line: $line"); // Debug to see timing
 
-        // Consume Server-Sent Events
-        final stream = streamedResponse.stream
-            .transform(utf8.decoder)
-            .transform(const LineSplitter());
-            
-        await for (var line in stream) {
-          if (line.startsWith('data: ')) {
-            final dataStr = line.substring(6);
-            if (dataStr.isEmpty) continue;
+        if (line.startsWith("data: ")) {
+          final dataString = line.substring(6);
+          if (dataString == "[DONE]") break;
 
-            try {
-              final data = jsonDecode(dataStr);
-              final String status = data["status"] ?? "ok";
-              final String textChunk = data["text"] ?? "";
-
-              if (status == "alert") {
-                _showBackendAlertDialog(textChunk);
-                setState(() => botMessageData["text"] = textChunk);
-              } else if (status == "error") {
-                setState(() {
-                  botMessageData["text"] = textChunk;
-                  botMessageData["isError"] = true;
-                });
-              } else {
-                setState(() {
-                  botMessageData["text"] = (botMessageData["text"] as String) + textChunk;
-                });
-              }
-            } catch (e) {
-              // Ignore incomplete JSON chunks internally
+          try {
+            final dataJson = jsonDecode(dataString);
+            if (dataJson['type'] == 'id') {
+              setState(() => _currentSessionId = dataJson['session_id']);
+            } else if (dataJson['type'] == 'chunk') {
+              accumulated += dataJson['content'];
+              setState(() {
+                _messages.last['text'] = accumulated;
+              });
+              _scrollToBottom();
             }
-            _scrollToBottom();
+          } catch (e) {
+            debugPrint("JSON Parse Error: $e line: $line");
           }
         }
-        
-        // Finalize state
-        setState(() {});
-
-        // 保存最终机器人回复到 API
-        await _saveMessageToApi({
-          "sender": "bot",
-          "text": botMessageData["text"],
-          "timestamp": botMessageData["timestamp"],
-          "isError": botMessageData["isError"] ?? false,
-        });
-
-      } else {
-        final errorMessageData = {
-          "sender": "bot",
-          "text": "⚠️ Request failed, please try again later",
-          "timestamp": DateTime.now(),
-          "isError": true,
-        };
-
-        setState(() {
-          _isLoading = false;
-          _messages.add(errorMessageData);
-        });
-        _saveMessageToApi(errorMessageData);
       }
     } catch (e) {
-      final errorMessageData = {
-        "sender": "bot",
-        "text": "⚠️ Network connection failed, please check your network and try again",
-        "timestamp": DateTime.now(),
-        "isError": true,
-      };
-
+      debugPrint("SSE Connection Error: $e");
+      if (_retryCount < _maxRetries) {
+        _retryCount++;
+        await Future.delayed(const Duration(seconds: 2));
+        return _startSSEStream(userMessage);
+      }
       setState(() {
-        _isLoading = false;
-        _messages.add(errorMessageData);
+        _messages.last['text'] = "Sorry, I lost connection. Please try again.";
+        _messages.last['isError'] = true;
       });
-      _saveMessageToApi(errorMessageData);
+    } finally {
+      client?.close();
+      setState(() {
+        _isBotTyping = false;
+        _retryCount = 0;
+      });
     }
-
-    setState(() {
-      _isLoading = false;
-    });
-    _scrollToBottom();
-  }
-
-  void _showBackendAlertDialog(String message) {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xFFED8936).withOpacity(0.1),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Icon(Icons.info_outline, color: Color(0xFFED8936)),
-            ),
-            const SizedBox(width: 12),
-            const Text(
-              "Gentle Reminder",
-              style: TextStyle(
-                fontSize: 18, 
-                fontWeight: FontWeight.w700,
-                color: Color(0xFF2D3748),
-              ),
-            ),
-          ],
-        ),
-        content: Text(
-          message, 
-          style: const TextStyle(fontSize: 16, color: Color(0xFF2D3748), height: 1.4),
-        ),
-        actions: [
-          Container(
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFFED8936), Color(0xFFDD6B20)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text(
-                "Got it",
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showChatOptionsMenu() {
-    showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) => Container(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey[300],
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              'Chat Options',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF2D3748),
-              ),
-            ),
-            const SizedBox(height: 20),
-            ListTile(
-              leading: const Icon(Icons.delete_outline, color: Colors.red),
-              title: const Text('Clear Chat History'),
-              subtitle: const Text('Delete all messages in this chat'),
-              onTap: () {
-                Navigator.pop(context);
-                _showClearChatDialog();
-              },
-            ),
-            const SizedBox(height: 20),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showClearChatDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Clear Chat History'),
-        content: const Text(
-          'Are you sure you want to delete all messages? This action cannot be undone.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              _deleteChatSession();
-            },
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  String _formatTime(DateTime timestamp) {
-    return "${timestamp.hour.toString().padLeft(2, '0')}:${timestamp.minute.toString().padLeft(2, '0')}";
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFF8F9FF),
-      appBar: AppBar(
-        elevation: 0,
-        title: Row(
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF667EEA), Color(0xFF764BA2)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(22),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFF667EEA).withOpacity(0.3),
-                    spreadRadius: 2,
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
-              child: const Icon(Icons.psychology, color: Colors.white, size: 24),
-            ),
-            const SizedBox(width: 16),
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    "AI Buddy",
-                    style: TextStyle(
-                      fontSize: 20, 
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                    ),
-                  ),
-                  Text(
-                    "Your Mental Health Companion",
-                    style: TextStyle(
-                      fontSize: 12, 
-                      color: Colors.white70,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+    final isDark = Provider.of<ThemeProvider>(context).isDarkMode;
+    final textColor = isDark ? Colors.white : Colors.indigo[900]!;
+
+    return GlassScaffoldBackground(
+      child: Scaffold(
         backgroundColor: Colors.transparent,
-        foregroundColor: Colors.white,
-        flexibleSpace: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color(0xFF9F7AEA), Color(0xFF667EEA)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
-        ),
-        leading: IconButton(
-          icon: const Icon(
-            Icons.arrow_back_ios_rounded,
-            color: Colors.white,
-            size: 22,
-          ),
-          onPressed: () {
-            Navigator.pop(context);
-          },
-          splashRadius: 24,
-          padding: const EdgeInsets.all(8),
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.more_vert, color: Colors.white),
-            onPressed: _showChatOptionsMenu,
-            splashRadius: 24,
-          ),
-        ],
-      ),
-      body: FadeTransition(
-        opacity: _fadeController,
-        child: Column(
+        appBar: _buildAppBar(textColor, isDark),
+        body: Column(
           children: [
-            // 聊天消息列表
-            Expanded(
-              child: ListView.builder(
-                controller: _scrollController,
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                itemCount: _messages.length,
-                itemBuilder: (context, index) {
-                  final msg = _messages[index];
-                  final isUser = msg["sender"] == "user";
-                  final isWelcome = msg["isWelcome"] ?? false;
-                  final isError = msg["isError"] ?? false;
-                  
-                  return TweenAnimationBuilder<double>(
-                    duration: Duration(milliseconds: 400 + (index * 100)),
-                    tween: Tween(begin: 0.0, end: 1.0),
-                    builder: (context, value, child) {
-                      return Transform.translate(
-                        offset: Offset(0, 30 * (1 - value)),
-                        child: Opacity(
-                          opacity: value,
-                          child: _buildMessageBubble(msg, isUser, isWelcome, isError),
-                        ),
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-            
-            // 加载指示器
-            if (_isLoading)
-              Container(
-                padding: const EdgeInsets.all(20),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFF667EEA), Color(0xFF764BA2)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                        borderRadius: BorderRadius.circular(22),
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(0xFF667EEA).withOpacity(0.3),
-                            spreadRadius: 1,
-                            blurRadius: 10,
-                            offset: const Offset(0, 3),
-                          ),
-                        ],
-                      ),
-                      child: const Icon(Icons.psychology, color: Colors.white, size: 20),
-                    ),
-                    const SizedBox(width: 16),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(20),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.grey.withOpacity(0.1),
-                            spreadRadius: 1,
-                            blurRadius: 15,
-                            offset: const Offset(0, 3),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                const Color(0xFF667EEA),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          const Text(
-                            "typing.....", 
-                            style: TextStyle(
-                              color: Colors.grey,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            
-            // 输入区域
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.grey.withOpacity(0.1),
-                    spreadRadius: 1,
-                    blurRadius: 15,
-                    offset: const Offset(0, -3),
-                  ),
-                ],
-              ),
-              child: SafeArea(
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF8F9FF),
-                          borderRadius: BorderRadius.circular(25),
-                          border: Border.all(
-                            color: Colors.grey.withOpacity(0.2),
-                            width: 1,
-                          ),
-                        ),
-                        child: TextField(
-                          controller: _controller,
-                          focusNode: _textFieldFocusNode,
-                          maxLines: null,
-                          textInputAction: TextInputAction.send,
-                          onSubmitted: (_) => _sendMessage(),
-                          style: const TextStyle(
-                            fontSize: 16,
-                            color: Color(0xFF2D3748),
-                          ),
-                          decoration: const InputDecoration(
-                            hintText: "Share your thoughts...",
-                            hintStyle: TextStyle(
-                              color: Colors.grey,
-                              fontWeight: FontWeight.w400,
-                            ),
-                            border: InputBorder.none,
-                            contentPadding: EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 16,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    GestureDetector(
-                      onTap: _isLoading ? null : _sendMessage,
-                      child: Container(
-                        width: 52,
-                        height: 52,
-                        decoration: BoxDecoration(
-                          gradient: _isLoading
-                              ? null
-                              : const LinearGradient(
-                                  colors: [Color(0xFF667EEA), Color(0xFF764BA2)],
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                ),
-                          color: _isLoading ? Colors.grey[300] : null,
-                          borderRadius: BorderRadius.circular(26),
-                          boxShadow: _isLoading ? null : [
-                            BoxShadow(
-                              color: const Color(0xFF667EEA).withOpacity(0.3),
-                              spreadRadius: 1,
-                              blurRadius: 10,
-                              offset: const Offset(0, 3),
-                            ),
-                          ],
-                        ),
-                        child: Icon(
-                          Icons.send_rounded,
-                          color: _isLoading ? Colors.grey[600] : Colors.white,
-                          size: 24,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            Expanded(child: _buildMessageList(isDark)),
+            if (_isBotTyping && _messages.last['text'].isEmpty)
+               const LinearProgressIndicator(minHeight: 2),
+            _buildInputArea(isDark, textColor),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildMessageBubble(Map<String, dynamic> msg, bool isUser, bool isWelcome, bool isError) {
-    final timestamp = msg["timestamp"] as DateTime?;
-    
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        mainAxisAlignment: isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
+  AppBar _buildAppBar(Color textColor, bool isDark) {
+    return AppBar(
+      elevation: 0,
+      backgroundColor: isDark ? Colors.black.withOpacity(0.3) : Colors.white.withOpacity(0.5),
+      flexibleSpace: ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 10.0, sigmaY: 10.0),
+          child: Container(color: Colors.transparent),
+        ),
+      ),
+      leading: IconButton(
+        icon: Icon(Icons.arrow_back_ios_rounded, color: textColor),
+        onPressed: () => Navigator.pop(context),
+      ),
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (!isUser) ...[
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                gradient: isWelcome
-                    ? const LinearGradient(colors: [Color(0xFF68D391), Color(0xFF38B2AC)])
-                    : isError
-                        ? const LinearGradient(colors: [Color(0xFFFC8181), Color(0xFFED8936)])
-                        : const LinearGradient(colors: [Color(0xFF667EEA), Color(0xFF764BA2)]),
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: [
-                  BoxShadow(
-                    color: (isWelcome
-                        ? const Color(0xFF68D391)
-                        : isError
-                            ? const Color(0xFFFC8181)
-                            : const Color(0xFF667EEA)
-                    ).withOpacity(0.3),
-                    spreadRadius: 1,
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
+          Text("MindCare AI", style: TextStyle(color: textColor, fontWeight: FontWeight.bold, fontSize: 18)),
+          Row(
+            children: [
+              Container(width: 8, height: 8, decoration: const BoxDecoration(color: Colors.green, shape: BoxShape.circle)),
+              const SizedBox(width: 6),
+              Text("Always Online", style: TextStyle(color: textColor.withOpacity(0.5), fontSize: 11)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMessageList(bool isDark) {
+    return ListView.builder(
+      controller: _scrollController,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      itemCount: _messages.length,
+      itemBuilder: (ctx, idx) => _buildMessageRow(_messages[idx], isDark),
+    );
+  }
+
+  Widget _buildMessageRow(Map<String, dynamic> msg, bool isDark) {
+    final isUser = msg['sender'] == 'user';
+    final text = msg['text'] as String? ?? '';
+    final ts = msg['timestamp'] as DateTime? ?? DateTime.now();
+    final isError = msg['isError'] == true;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: isUser ? _buildUserBubble(text, ts, isDark) : _buildBotRow(text, ts, isError, isDark),
+    );
+  }
+
+  Widget _buildUserBubble(String text, DateTime ts, bool isDark) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Container(
+                constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.72),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: isDark 
+                        ? [Colors.amber[400]!, Colors.orange[400]!] 
+                        : [Colors.indigo[500]!, Colors.deepPurple[400]!],
                   ),
-                ],
-              ),
-              child: Icon(
-                isWelcome ? Icons.waving_hand : 
-                isError ? Icons.error_outline : Icons.favorite_rounded,
-                color: Colors.white,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 12),
-          ],
-          Flexible(
-            child: Container(
-              constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.75,
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              decoration: BoxDecoration(
-                gradient: isUser 
-                    ? const LinearGradient(
-                        colors: [Color(0xFF667EEA), Color(0xFF764BA2)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      )
-                    : null,
-                color: isUser 
-                    ? null
-                    : isError
-                        ? const Color(0xFFFEF5E7)
-                        : Colors.white,
-                borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(20),
-                  topRight: const Radius.circular(20),
-                  bottomLeft: Radius.circular(isUser ? 20 : 6),
-                  bottomRight: Radius.circular(isUser ? 6 : 20),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: isUser 
-                        ? const Color(0xFF667EEA).withOpacity(0.3)
-                        : Colors.grey.withOpacity(0.1),
-                    spreadRadius: 1,
-                    blurRadius: 15,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  isUser
-                      ? Text(
-                          msg["text"] ?? "",
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            height: 1.4,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        )
-                      : MarkdownBody(
-                          data: msg["text"] ?? "",
-                          styleSheet: MarkdownStyleSheet(
-                            p: TextStyle(
-                              fontSize: 16,
-                              height: 1.4,
-                              color: isError ? const Color(0xFFDD6B20) : const Color(0xFF2D3748),
-                              fontWeight: FontWeight.w400,
-                            ),
-                            strong: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              color: isError ? const Color(0xFFDD6B20) : const Color(0xFF2D3748),
-                            ),
-                          ),
-                        ),
-                  if (timestamp != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      _formatTime(timestamp),
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w500,
-                        color: isUser 
-                            ? Colors.white.withOpacity(0.7)
-                            : Colors.grey[500],
-                      ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: isDark ? Colors.amber.withOpacity(0.2) : Colors.indigo.withOpacity(0.2),
+                      blurRadius: 8,
+                      offset: const Offset(0, 4),
                     ),
                   ],
-                ],
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(20), topRight: Radius.circular(20),
+                    bottomLeft: Radius.circular(20), bottomRight: Radius.circular(4),
+                  ),
+                ),
+                child: SelectableText(
+                  text, 
+                  style: TextStyle(
+                    color: isDark ? Colors.black87 : Colors.white, 
+                    fontSize: 15, 
+                    height: 1.5,
+                    fontWeight: FontWeight.w500,
+                  )
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(DateFormat('HH:mm').format(ts), style: TextStyle(fontSize: 10, color: isDark ? Colors.white30 : Colors.indigo[200])),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBotRow(String text, DateTime ts, bool isError, bool isDark) {
+    final bubbleColor = isDark ? Colors.white.withOpacity(0.08) : Colors.white;
+    final textColor = isDark ? Colors.white : Colors.grey[800]!;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CircleAvatar(
+          radius: 16,
+          backgroundColor: isDark ? Colors.white10 : Colors.indigo[50],
+          child: Icon(Icons.psychology_rounded, size: 18, color: isDark ? Colors.indigo[300] : Colors.indigo[400]),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                  color: bubbleColor,
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(4), topRight: Radius.circular(20),
+                    bottomLeft: Radius.circular(20), bottomRight: Radius.circular(20),
+                  ),
+                  border: Border.all(color: isDark ? Colors.white.withOpacity(0.05) : Colors.transparent),
+                ),
+                child: MarkdownBody(
+                  data: text,
+                  selectable: true,
+                  styleSheet: MarkdownStyleSheet(
+                    p: TextStyle(fontSize: 15, color: textColor, height: 1.6),
+                    strong: TextStyle(fontWeight: FontWeight.bold, color: isDark ? Colors.amber[200] : Colors.indigo[900]),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(DateFormat('HH:mm').format(ts), style: TextStyle(fontSize: 10, color: textColor.withOpacity(0.3))),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInputArea(bool isDark, Color textColor) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      decoration: BoxDecoration(
+        color: isDark ? Colors.black.withOpacity(0.2) : Colors.white.withOpacity(0.3),
+        border: Border(top: BorderSide(color: isDark ? Colors.white10 : Colors.indigo.withOpacity(0.1))),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: Container(
+              decoration: BoxDecoration(
+                color: isDark ? Colors.white.withOpacity(0.05) : Colors.white.withOpacity(0.6),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: isDark ? Colors.white10 : Colors.indigo.withOpacity(0.1)),
+              ),
+              child: TextField(
+                controller: _controller,
+                focusNode: _focusNode,
+                maxLines: 5,
+                minLines: 1,
+                style: TextStyle(color: textColor, fontSize: 15),
+                decoration: InputDecoration(
+                  hintText: 'Message MindCare AI...',
+                  hintStyle: TextStyle(color: textColor.withOpacity(0.4)),
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                ),
               ),
             ),
           ),
-          if (isUser) ...[
-            const SizedBox(width: 12),
-            Container(
-              width: 40,
-              height: 40,
+          const SizedBox(width: 12),
+          GestureDetector(
+            onTap: _isBotTyping ? null : _sendMessage,
+            child: Container(
+              height: 48,
+              width: 48,
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF68D391), Color(0xFF38B2AC)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
+                gradient: LinearGradient(
+                  colors: _isBotTyping
+                      ? [Colors.grey[400]!, Colors.grey[500]!]
+                      : (isDark ? [Colors.amber[400]!, Colors.orange[400]!] : [Colors.indigo[500]!, Colors.deepPurple[400]!]),
                 ),
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFF68D391).withOpacity(0.3),
-                    spreadRadius: 1,
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
+                shape: BoxShape.circle,
+                boxShadow: _isBotTyping ? [] : [
+                  BoxShadow(color: isDark ? Colors.amber.withOpacity(0.3) : Colors.indigo.withOpacity(0.3), blurRadius: 10, offset: const Offset(0, 4)),
                 ],
               ),
-              child: const Icon(
-                Icons.person,
-                color: Colors.white,
-                size: 20,
+              child: Center(
+                child: _isBotTyping
+                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                    : Icon(Icons.send_rounded, color: isDark ? Colors.black : Colors.white, size: 22),
               ),
             ),
-          ],
+          ),
         ],
       ),
     );

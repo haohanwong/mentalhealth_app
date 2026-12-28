@@ -104,3 +104,85 @@ class SentimentAnalysisResponse {
     );
   }
 }
+
+class DailyMoodEntry {
+  final String date;
+  final String? diaryEmoji;
+  final String? diaryEmotion;
+  final String? chatEmoji;
+  final String? chatEmotion;
+  final String? weather;
+  final String? diaryContent;
+  final int diaryCount;
+  final int chatMessageCount;
+
+  DailyMoodEntry({
+    required this.date,
+    this.diaryEmoji,
+    this.diaryEmotion,
+    this.chatEmoji,
+    this.chatEmotion,
+    this.weather,
+    this.diaryContent,
+    required this.diaryCount,
+    required this.chatMessageCount,
+  });
+
+  factory DailyMoodEntry.fromJson(Map<String, dynamic> json) {
+    return DailyMoodEntry(
+      date: json['date'] ?? '',
+      diaryEmoji: json['diary_emoji'],
+      diaryEmotion: json['diary_emotion'],
+      chatEmoji: json['chat_emoji'],
+      chatEmotion: json['chat_emotion'],
+      weather: json['weather'],
+      diaryContent: json['diary_content'],
+      diaryCount: json['diary_count'] ?? 0,
+      chatMessageCount: json['chat_message_count'] ?? 0,
+    );
+  }
+}
+
+class MoodSummaryResponse {
+  final String status;
+  final List<DailyMoodEntry> entries;
+  final int totalDays;
+  final String overallTrend;
+  final List<String> recommendations;
+  final List<String> triggers;
+  final int currentStreak;
+  final Map<String, double> weatherCorrelation;
+  final Map<String, dynamic> previousPeriodStats;
+  final List<Map<String, dynamic>> wordCloud;
+
+  MoodSummaryResponse({
+    required this.status,
+    required this.entries,
+    required this.totalDays,
+    required this.overallTrend,
+    required this.recommendations,
+    required this.triggers,
+    required this.currentStreak,
+    required this.weatherCorrelation,
+    required this.previousPeriodStats,
+    required this.wordCloud,
+  });
+
+  factory MoodSummaryResponse.fromJson(Map<String, dynamic> json) {
+    return MoodSummaryResponse(
+      status: json['status'] ?? '',
+      entries: (json['entries'] as List?)
+              ?.map((e) => DailyMoodEntry.fromJson(e))
+              .toList() ??
+          [],
+      totalDays: json['total_days'] ?? 14,
+      overallTrend: json['overall_trend'] ?? "Not enough data",
+      recommendations: (json['recommendations'] as List?)?.map((e) => e.toString()).toList() ?? [],
+      triggers: (json['triggers'] as List?)?.map((e) => e.toString()).toList() ?? [],
+      currentStreak: json['current_streak'] ?? 0,
+      weatherCorrelation: (json['weather_correlation'] as Map?)?.map((k, v) => MapEntry(k.toString(), (v as num).toDouble())) ?? {},
+      previousPeriodStats: Map<String, dynamic>.from(json['previous_period_stats'] ?? {}),
+      wordCloud: (json['word_cloud'] as List?)?.map((e) => Map<String, dynamic>.from(e)).toList() ?? [],
+    );
+  }
+}

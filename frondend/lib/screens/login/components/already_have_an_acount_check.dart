@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:frondend/constants.dart';
+import 'package:provider/provider.dart';
+import 'package:frondend/providers/theme_provider.dart';
 
 class AlreadyHaveAnAcountCheck extends StatelessWidget {
   const AlreadyHaveAnAcountCheck({
@@ -13,19 +14,23 @@ class AlreadyHaveAnAcountCheck extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Provider.of<ThemeProvider>(context).isDarkMode;
+    final textColor = isDark ? Colors.white70 : Colors.indigo[900]!.withValues(alpha: 0.7);
+    final accentColor = isDark ? Colors.amber[400]! : Colors.indigo[600]!;
+
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Text(
-          login ? "Don't have an Acount ? " : "Already have an Acount ? ",
-          style: const TextStyle(color: cPrimaryColor),
+          login ? "Don't have an Account? " : "Already have an Account? ",
+          style: TextStyle(color: textColor),
         ),
         GestureDetector(
           onTap: press,
           child: Text(
             login ? "Sign Up" : "Sign In",
-            style: const TextStyle(
-              color: cPrimaryColor,
+            style: TextStyle(
+              color: accentColor,
               fontWeight: FontWeight.bold,
             ),
           ),

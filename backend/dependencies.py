@@ -20,6 +20,10 @@ def get_current_user_uid(authorization: Optional[str] = Header(None)):
     token = authorization.split(" ")[1]
     try:
         decoded_token = auth.verify_id_token(token)
-        return decoded_token["uid"]
+        uid = decoded_token["uid"]
+        logging.info(f"[AUTH] Successfully verified token for UID: '{uid}'")
+        return uid
     except Exception as e:
+        logging.warning(f"[AUTH] Token verification failed: {e}")
         raise HTTPException(status_code=401, detail=f"Invalid authentication token: {e}")
+

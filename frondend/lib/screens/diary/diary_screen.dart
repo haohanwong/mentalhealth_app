@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+import 'package:frondend/providers/theme_provider.dart';
+import 'package:frondend/components/glassmorphism.dart';
 import 'package:frondend/services/api_service.dart';
 
 class NewDiary extends StatefulWidget {
@@ -18,22 +21,20 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _contentController = TextEditingController();
 
-  String _selectedMood = 'Calm';
+  String _selectedWeather = 'Sunny';
   DateTime _selectedDate = DateTime.now();
   bool _isLoading = false;
 
   late AnimationController _animationController;
   late Animation<double> _scaleAnimation;
 
-  final List<Map<String, dynamic>> _moods = [
-    {'emoji': '😊', 'name': 'Happy', 'color': Colors.orange},
-    {'emoji': '😢', 'name': 'Sad', 'color': Colors.blue},
-    {'emoji': '🎉', 'name': 'Excited', 'color': Colors.deepOrange},
-    {'emoji': '😌', 'name': 'Calm', 'color': Colors.amber},
-    {'emoji': '😠', 'name': 'Angry', 'color': Colors.red},
-    {'emoji': '🥰', 'name': 'Loved', 'color': Colors.pink},
-    {'emoji': '😰', 'name': 'Anxious', 'color': Colors.purple},
-    {'emoji': '🤔', 'name': 'Thoughtful', 'color': Colors.indigo},
+  final List<Map<String, dynamic>> _weathers = [
+    {'emoji': '☀️', 'name': 'Sunny', 'color': Colors.orange},
+    {'emoji': '☁️', 'name': 'Cloudy', 'color': Colors.grey},
+    {'emoji': '🌧️', 'name': 'Rainy', 'color': Colors.blue},
+    {'emoji': '❄️', 'name': 'Snowy', 'color': Colors.lightBlue},
+    {'emoji': '🌬️', 'name': 'Windy', 'color': Colors.teal},
+    {'emoji': '🌥️', 'name': 'Overcast', 'color': Colors.blueGrey},
   ];
 
   @override
@@ -53,7 +54,7 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
     if (widget.existingDiary != null) {
       _titleController.text = widget.existingDiary!['title'] ?? '';
       _contentController.text = widget.existingDiary!['content'] ?? '';
-      _selectedMood = widget.existingDiary!['mood'] ?? 'Calm';
+      _selectedWeather = widget.existingDiary!['weather'] ?? 'Sunny';
       if (widget.existingDiary!['date'] != null) {
         final dateData = widget.existingDiary!['date'];
         if (dateData is String) {
@@ -96,7 +97,7 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
         final diaryData = {
           'title': _titleController.text,
           'content': _contentController.text,
-          'mood': _selectedMood,
+          'weather': _selectedWeather,
           'date': _selectedDate.toIso8601String(),
         };
 
@@ -108,7 +109,7 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('Diary saved successfully to PostgreSQL!'),
+            content: const Text('Diary stored successfully'),
             backgroundColor: Colors.green.shade400,
             behavior: SnackBarBehavior.floating,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -120,7 +121,7 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to save to PostgreSQL: $e'),
+          content: Text('Failed to save: $e'),
           backgroundColor: Colors.red.shade400,
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -173,7 +174,7 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
 
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: const Text('Diary deleted from PostgreSQL'),
+              content: const Text('Diary deleted successfully'),
               backgroundColor: Colors.orange.shade400,
               behavior: SnackBarBehavior.floating,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -202,7 +203,7 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _selectDate() async {
+  Future<void> _selectDate(bool isDark, Color accentColor, Color textColor) async {
     final DateTime? picked = await showDatePicker(
       context: context,
       initialDate: _selectedDate,
@@ -211,10 +212,15 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
-            colorScheme: ColorScheme.light(
-              primary: Colors.deepOrange.shade400,
+            colorScheme: isDark ? const ColorScheme.dark(
+              primary: Colors.amber,
+              onPrimary: Colors.black,
+              surface: Color(0xFF1E1E2C),
+              onSurface: Colors.white,
+            ) : ColorScheme.light(
+              primary: accentColor,
               onPrimary: Colors.white,
-              onSurface: Colors.deepOrange.shade700,
+              onSurface: textColor,
             ),
           ),
           child: child!,
@@ -231,20 +237,15 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Colors.orange.shade50,
-              Colors.deepOrange.shade50,
-              Colors.orange.shade100,
-            ],
-          ),
-        ),
-        child: SafeArea(
+    final isDark = Provider.of<ThemeProvider>(context).isDarkMode;
+    final textColor = isDark ? Colors.white : Colors.indigo[900]!;
+    final accentColor = isDark ? Colors.amber[400]! : Colors.indigo[600]!;
+    final inputBgColor = isDark ? Colors.black.withOpacity(0.2) : Colors.white.withOpacity(0.6);
+
+    return GlassScaffoldBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
           child: ScaleTransition(
             scale: _scaleAnimation,
             child: Column(
@@ -252,20 +253,6 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
                 // Header
                 Container(
                   padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.9),
-                    borderRadius: const BorderRadius.only(
-                      bottomLeft: Radius.circular(30),
-                      bottomRight: Radius.circular(30),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.orange.withOpacity(0.1),
-                        blurRadius: 10,
-                        offset: const Offset(0, 5),
-                      ),
-                    ],
-                  ),
                   child: Column(
                     children: [
                       Row(
@@ -275,7 +262,7 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
                             onPressed: () => Navigator.pop(context),
                             icon: Icon(
                               Icons.arrow_back_ios,
-                              color: Colors.deepOrange.shade700,
+                              color: textColor,
                             ),
                           ),
                           Text(
@@ -283,7 +270,7 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
                             style: TextStyle(
                               fontSize: 24,
                               fontWeight: FontWeight.bold,
-                              color: Colors.deepOrange.shade700,
+                              color: textColor,
                             ),
                           ),
                           if (widget.existingDiary != null)
@@ -291,7 +278,7 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
                               onPressed: _deleteDiary,
                               icon: Icon(
                                 Icons.delete_outline,
-                                color: Colors.red.shade400,
+                                color: Colors.red[400],
                               ),
                             )
                           else
@@ -300,29 +287,24 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
                       ),
                       const SizedBox(height: 15),
                       GestureDetector(
-                        onTap: _selectDate,
-                        child: Container(
+                        onTap: () => _selectDate(isDark, accentColor, textColor),
+                        child: GlassCard(
                           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                          decoration: BoxDecoration(
-                            color: Colors.orange.shade50,
-                            borderRadius: BorderRadius.circular(15),
-                            border: Border.all(color: Colors.orange.shade200, width: 1),
-                          ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
                                 Icons.calendar_today,
-                                color: Colors.deepOrange.shade600,
+                                color: accentColor,
                                 size: 20,
                               ),
                               const SizedBox(width: 8),
                               Text(
-                                DateFormat('yyyy/MM/dd').format(_selectedDate),
+                                DateFormat('MMM dd, yyyy').format(_selectedDate),
                                 style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w600,
-                                  color: Colors.deepOrange.shade700,
+                                  color: textColor,
                                 ),
                               ),
                             ],
@@ -339,68 +321,55 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Mood Selector
+                        // Weather Selector
                         Text(
-                          'Today\'s Mood',
+                          'What is the weather like?',
                           style: TextStyle(
-                            fontSize: 18,
+                            fontSize: 16,
                             fontWeight: FontWeight.bold,
-                            color: Colors.deepOrange.shade700,
+                            color: textColor,
                           ),
                         ),
-                        const SizedBox(height: 15),
+                        const SizedBox(height: 16),
                         SizedBox(
                           height: 100,
                           child: ListView.builder(
                             scrollDirection: Axis.horizontal,
-                            itemCount: _moods.length,
+                            itemCount: _weathers.length,
+                            clipBehavior: Clip.none,
                             itemBuilder: (context, index) {
-                              final mood = _moods[index];
-                              final isSelected = mood['name'] == _selectedMood;
+                              final weather = _weathers[index];
+                              final isSelected = weather['name'] == _selectedWeather;
 
                               return GestureDetector(
-                                onTap: () {
-                                  setState(() {
-                                    _selectedMood = mood['name'];
-                                  });
-                                },
+                                onTap: () => setState(() => _selectedWeather = weather['name']),
                                 child: AnimatedContainer(
                                   duration: const Duration(milliseconds: 200),
                                   margin: const EdgeInsets.only(right: 12),
-                                  padding: const EdgeInsets.all(8),
-                                  width: 70,
+                                  width: 76,
                                   decoration: BoxDecoration(
-                                    color: isSelected ? mood['color'].withOpacity(0.2) : Colors.white,
-                                    borderRadius: BorderRadius.circular(15),
+                                    color: isSelected 
+                                      ? (isDark ? Colors.amber.withOpacity(0.2) : Colors.indigo.withOpacity(0.1))
+                                      : (isDark ? Colors.white10 : Colors.white.withOpacity(0.5)),
+                                    borderRadius: BorderRadius.circular(20),
                                     border: Border.all(
-                                      color: isSelected ? mood['color'] : Colors.grey.shade300,
-                                      width: 2,
+                                      color: isSelected 
+                                        ? accentColor
+                                        : (isDark ? Colors.white10 : Colors.white),
+                                      width: isSelected ? 2 : 1,
                                     ),
-                                    boxShadow: isSelected
-                                        ? [
-                                            BoxShadow(
-                                              color: mood['color'].withOpacity(0.3),
-                                              blurRadius: 8,
-                                              offset: const Offset(0, 4),
-                                            ),
-                                          ]
-                                        : [],
                                   ),
                                   child: Column(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
+                                      Text(weather['emoji'], style: TextStyle(fontSize: isSelected ? 32 : 28)),
+                                      const SizedBox(height: 6),
                                       Text(
-                                        mood['emoji'],
-                                        style: TextStyle(fontSize: isSelected ? 28 : 24),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        mood['name'],
-                                        overflow: TextOverflow.ellipsis,
+                                        weather['name'],
                                         style: TextStyle(
                                           fontSize: 12,
                                           fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                                          color: isSelected ? mood['color'] : Colors.grey.shade600,
+                                          color: isSelected ? accentColor : textColor.withOpacity(0.6),
                                         ),
                                       ),
                                     ],
@@ -410,88 +379,65 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
                             },
                           ),
                         ),
-                        const SizedBox(height: 25),
+                        const SizedBox(height: 30),
 
                         // Title Input
                         Text(
-                          'Title',
+                          'Overview',
                           style: TextStyle(
-                            fontSize: 18,
+                            fontSize: 16,
                             fontWeight: FontWeight.bold,
-                            color: Colors.deepOrange.shade700,
+                            color: textColor,
                           ),
                         ),
                         const SizedBox(height: 10),
                         Container(
                           decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(15),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.orange.withOpacity(0.05),
-                                blurRadius: 10,
-                                offset: const Offset(0, 3),
-                              ),
-                            ],
+                            color: inputBgColor,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: isDark ? Colors.white10 : Colors.white),
                           ),
                           child: TextField(
                             controller: _titleController,
-                            style: TextStyle(fontSize: 16, color: Colors.grey.shade800),
+                            style: TextStyle(fontSize: 16, color: textColor),
                             decoration: InputDecoration(
                               hintText: 'Give today a title',
-                              hintStyle: TextStyle(color: Colors.grey.shade400),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(15),
-                                borderSide: BorderSide.none,
-                              ),
-                              filled: true,
-                              fillColor: Colors.white,
+                              hintStyle: TextStyle(color: textColor.withOpacity(0.3)),
+                              border: InputBorder.none,
                               contentPadding: const EdgeInsets.all(20),
                             ),
                           ),
                         ),
                         const SizedBox(height: 25),
-
                         // Content Input
                         Text(
-                          'Content',
+                          'Details',
                           style: TextStyle(
-                            fontSize: 18,
+                            fontSize: 16,
                             fontWeight: FontWeight.bold,
-                            color: Colors.deepOrange.shade700,
+                            color: textColor,
                           ),
                         ),
                         const SizedBox(height: 10),
                         Container(
                           decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(15),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.orange.withOpacity(0.05),
-                                blurRadius: 10,
-                                offset: const Offset(0, 3),
-                              ),
-                            ],
+                            color: inputBgColor,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: isDark ? Colors.white10 : Colors.white),
                           ),
                           child: TextField(
                             controller: _contentController,
-                            maxLines: 10,
-                            style: TextStyle(fontSize: 16, color: Colors.grey.shade800, height: 1.5),
+                            maxLines: 12,
+                            style: TextStyle(fontSize: 16, color: textColor, height: 1.5),
                             decoration: InputDecoration(
                               hintText: 'Write your story for today...',
-                              hintStyle: TextStyle(color: Colors.grey.shade400),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(15),
-                                borderSide: BorderSide.none,
-                              ),
-                              filled: true,
-                              fillColor: Colors.white,
+                              hintStyle: TextStyle(color: textColor.withOpacity(0.3)),
+                              border: InputBorder.none,
                               contentPadding: const EdgeInsets.all(20),
                             ),
                           ),
                         ),
-                        const SizedBox(height: 30),
+                        const SizedBox(height: 40),
 
                         // Save Button
                         SizedBox(
@@ -500,22 +446,23 @@ class _NewDiaryState extends State<NewDiary> with TickerProviderStateMixin {
                           child: ElevatedButton(
                             onPressed: _isLoading ? null : _saveDiary,
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.deepOrange.shade400,
+                              backgroundColor: accentColor,
+                              foregroundColor: isDark ? Colors.black87 : Colors.white,
                               shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(15),
+                                borderRadius: BorderRadius.circular(16),
                               ),
-                              elevation: 5,
+                              elevation: 8,
                             ),
                             child: _isLoading
-                                ? const CircularProgressIndicator(color: Colors.white, strokeWidth: 2)
+                                ? CircularProgressIndicator(color: isDark ? Colors.black : Colors.white, strokeWidth: 2)
                                 : Row(
                                     mainAxisAlignment: MainAxisAlignment.center,
-                                    children: const [
-                                      Icon(Icons.save_rounded, color: Colors.white, size: 24),
-                                      SizedBox(width: 10),
-                                      Text(
-                                        'Save Diary',
-                                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                                    children: [
+                                      const Icon(Icons.save_rounded, size: 24),
+                                      const SizedBox(width: 10),
+                                      const Text(
+                                        'Save Entry',
+                                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                                       ),
                                     ],
                                   ),

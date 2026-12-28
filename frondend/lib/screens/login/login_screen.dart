@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'components/body.dart';
+import 'package:frondend/components/glassmorphism.dart';
+import 'package:provider/provider.dart';
+import 'package:frondend/providers/theme_provider.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -29,11 +32,16 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: Body(
-        emailController: emailController,
-        passwordController: passwordController,
-        showSnackBar: showSnackBar,
+    final isDark = Provider.of<ThemeProvider>(context).isDarkMode;
+    return GlassScaffoldBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Body(
+          emailController: emailController,
+          passwordController: passwordController,
+          showSnackBar: showSnackBar,
+          isDark: isDark,
+        ),
       ),
     );
   }

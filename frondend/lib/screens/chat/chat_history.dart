@@ -34,7 +34,7 @@ class _ChatHistoryScreenState extends State<ChatHistoryScreen> {
     }
 
     try {
-      final sessions = await ApiService.getChatSessions(user.uid);
+      final sessions = await ApiService.getChatSessions();
       
       List<Map<String, dynamic>> loadedSessions = [];
 
@@ -112,7 +112,7 @@ class _ChatHistoryScreenState extends State<ChatHistoryScreen> {
       );
 
       // 删除会话及其消息 (API handles both cascade)
-      await ApiService.deleteChatSession(sessionId, user.uid);
+      await ApiService.deleteChatSession(sessionId);
 
       // 关闭加载对话框
       Navigator.pop(context);
@@ -427,7 +427,7 @@ class _ChatDetailsScreenState extends State<ChatDetailsScreen> {
     if (user == null) return;
 
     try {
-      final messages = await ApiService.getSessionMessages(widget.sessionId, user.uid);
+      final messages = await ApiService.getSessionMessages(widget.sessionId);
 
       List<Map<String, dynamic>> loadedMessages = [];
       

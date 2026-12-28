@@ -41,6 +41,7 @@ def update_user_diary(db: Session, diary_id: int, diary_update: schemas.DiaryCre
         db_diary.title = diary_update.title
         db_diary.content = diary_update.content
         db_diary.mood = diary_update.mood
+        db_diary.weather = diary_update.weather
         db_diary.date = diary_update.date
         from datetime import datetime
         db_diary.updated_at = datetime.now(timezone.utc)
@@ -68,6 +69,8 @@ def add_chat_message(db: Session, session_id: int, message: schemas.ChatMessageC
     if session:
         session.last_message_at = datetime.now(timezone.utc)
         session.message_count += 1
+        # Limit preview length
+        session.last_message_preview = message.text[:100] + ("..." if len(message.text) > 100 else "")
     
     db_message = models.ChatMessage(**message.dict(), session_id=session_id)
     db.add(db_message)
@@ -90,3 +93,72 @@ def delete_chat_session(db: Session, session_id: int, user_id: int):
         db.commit()
         return True
     return False
+
+def update_session_emotion(db: Session, session_id: int, emotion: str, emoji: str):
+    """Update the aggregated emotion label and emoji for a chat session."""
+    session = db.query(models.ChatSession).filter(models.ChatSession.id == session_id).first()
+    if session:
+        session.session_emotion = emotion
+        session.session_emoji = emoji
+        db.commit()
+
+def delete_user_entirely(db: Session, firebase_uid: str):
+    """删除用户及其所有关联数据 (依赖 models 的 cascade)"""
+    user = db.query(models.User).filter(models.User.firebase_uid == firebase_uid).first()
+    if user:
+        db.delete(user)
+        db.commit()
+        return True
+    return False
+
+# WHO-5 Assessment operations
+def create_who5_assessment(db: Session, assessment: schemas.WHO5AssessmentCreate, user_id: int):
+    db_assessment = models.WHO5Assessment(**assessment.dict(), user_id=user_id)
+    db.add(db_assessment)
+    db.commit()
+    db.refresh(db_assessment)
+    return db_assessment
+
+def get_user_who5_history(db: Session, user_id: int, limit: int = 10):
+    return db.query(models.WHO5Assessment).filter(models.WHO5Assessment.user_id == user_id).order_by(models.WHO5Assessment.created_at.desc()).limit(limit).all()
+
+def get_latest_who5_assessment(db: Session, user_id: int):
+    return db.query(models.WHO5Assessment).filter(models.WHO5Assessment.user_id == user_id).order_by(models.WHO5Assessment.created_at.desc()).first()
+
+# Session Memory operations
+def update_session_summary(db: Session, session_id: int, summary: str):
+    """Persist an AI-generated summary on a completed session for long-term memory."""
+    session = db.query(models.ChatSession).filter(models.ChatSession.id == session_id).first()
+    if session:
+        session.summary = summary
+        db.commit()
+    return session
+
+def get_recent_session_summaries(db: Session, user_id: int, exclude_session_id: int, limit: int = 3):
+    """Fetch the most recent summarized sessions for memory injection."""
+    return (
+        db.query(models.ChatSession)
+        .filter(
+            models.ChatSession.user_id == user_id,
+            models.ChatSession.id != exclude_session_id,
+            models.ChatSession.summary.isnot(None),
+            models.ChatSession.summary != ""
+        )
+        .order_by(models.ChatSession.session_date.desc())
+        .limit(limit)
+        .all()
+    )
+
+def get_latest_unsummarized_session(db: Session, user_id: int, exclude_session_id: int):
+    """Return the most recent session that has user messages but no summary yet."""
+    return (
+        db.query(models.ChatSession)
+        .filter(
+            models.ChatSession.user_id == user_id,
+            models.ChatSession.id != exclude_session_id,
+            models.ChatSession.summary.is_(None),
+            models.ChatSession.message_count > 0
+        )
+        .order_by(models.ChatSession.session_date.desc())
+        .first()
+    )

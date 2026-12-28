@@ -1,16 +1,17 @@
+import 'dart:io';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:frondend/config.dart';
-import 'package:intl/intl.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 class ApiService {
   static final String baseUrl = AppConfig.baseUrl;
-  static const Duration _timeout = Duration(seconds: 15);
+  static const Duration _timeout = Duration(seconds: 60);
 
-  // Helper method to get headers dynamically with the Firebase Token
-  static Future<Map<String, String>> _getHeaders() async {
-    final token = await FirebaseAuth.instance.currentUser?.getIdToken();
+  /// Gets auth headers. [forceRefresh] forces Firebase to issue a fresh token
+  /// (useful after a 401 response to avoid silent auth failures).
+  static Future<Map<String, String>> _getHeaders({bool forceRefresh = false}) async {
+    final token = await FirebaseAuth.instance.currentUser?.getIdToken(forceRefresh);
     return {
       'Content-Type': 'application/json',
       if (token != null) 'Authorization': 'Bearer $token',
@@ -32,6 +33,34 @@ class ApiService {
 
     if (response.statusCode != 200) {
       throw Exception('Failed to sync user: ${response.statusCode}');
+    }
+  }
+
+  static String? getFullUrl(String? path) {
+    if (path == null) return null;
+    if (path.startsWith('http')) return path;
+    return '$baseUrl$path';
+  }
+
+  static Future<String> uploadAvatar(File imageFile) async {
+    final url = Uri.parse('$baseUrl/users/me/avatar');
+    final token = await FirebaseAuth.instance.currentUser?.getIdToken();
+    
+    var request = http.MultipartRequest('POST', url);
+    if (token != null) {
+      request.headers['Authorization'] = 'Bearer $token';
+    }
+    
+    request.files.add(await http.MultipartFile.fromPath('file', imageFile.path));
+    
+    final response = await request.send().timeout(_timeout);
+    final responseBody = await response.stream.bytesToString();
+    
+    if (response.statusCode == 200) {
+      final data = jsonDecode(responseBody);
+      return data['photoURL'];
+    } else {
+      throw Exception('Failed to upload avatar: $responseBody');
     }
   }
 
@@ -96,17 +125,28 @@ class ApiService {
   }
 
   // --- Chat Operations ---
+
+  /// Creates a brand-new empty chat session on the backend and returns its ID.
+  static Future<int> createChatSession() async {
+    final url = Uri.parse('$baseUrl/chat/sessions');
+    final response = await http.post(url, headers: await _getHeaders()).timeout(_timeout);
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body);
+      return data['id'] as int;
+    }
+    throw Exception('Failed to create chat session: ${response.statusCode}');
+  }
+
   static Future<void> saveChatMessage({
-    required String uid,
     required String sender,
     required String text,
     required DateTime timestamp,
+    required int sessionId,
     bool isWelcome = false,
     bool isError = false,
   }) async {
-    final sessionDate = DateFormat('yyyy-MM-dd').format(timestamp);
-    final url = Uri.parse('$baseUrl/chat/save?session_date=$sessionDate');
-    
+    final url = Uri.parse('$baseUrl/chat/save?session_id=$sessionId');
+
     final response = await http.post(
       url,
       headers: await _getHeaders(),
@@ -124,10 +164,8 @@ class ApiService {
     }
   }
 
-  static Future<List<Map<String, dynamic>>> getChatHistory(String uid, DateTime date) async {
-    final sessionDate = DateFormat('yyyy-MM-dd').format(date);
-    final url = Uri.parse('$baseUrl/chat/history?session_date=$sessionDate');
-    
+  static Future<List<Map<String, dynamic>>> getChatHistory(int sessionId, {int offset = 0, int limit = 30}) async {
+    final url = Uri.parse('$baseUrl/chat/history?session_id=$sessionId&offset=$offset&limit=$limit');
     final response = await http.get(url, headers: await _getHeaders()).timeout(_timeout);
     if (response.statusCode == 200) {
       List<dynamic> data = jsonDecode(response.body);
@@ -136,8 +174,8 @@ class ApiService {
     throw Exception('Failed to load chat history: ${response.statusCode}');
   }
 
-  // Get all chat sessions
-  static Future<List<Map<String, dynamic>>> getChatSessions(String uid) async {
+  // Get all chat sessions for the current user
+  static Future<List<Map<String, dynamic>>> getChatSessions() async {
     final url = Uri.parse('$baseUrl/chat/sessions');
     final response = await http.get(url, headers: await _getHeaders()).timeout(_timeout);
     if (response.statusCode == 200) {
@@ -148,7 +186,7 @@ class ApiService {
   }
 
   // Delete chat session
-  static Future<void> deleteChatSession(int sessionId, String uid) async {
+  static Future<void> deleteChatSession(int sessionId) async {
     final url = Uri.parse('$baseUrl/chat/sessions/$sessionId');
     final response = await http.delete(url, headers: await _getHeaders()).timeout(_timeout);
     if (response.statusCode != 200) {
@@ -157,7 +195,7 @@ class ApiService {
   }
 
   // Get messages for a specific session
-  static Future<List<Map<String, dynamic>>> getSessionMessages(int sessionId, String uid) async {
+  static Future<List<Map<String, dynamic>>> getSessionMessages(int sessionId) async {
     final url = Uri.parse('$baseUrl/chat/messages/$sessionId');
     final response = await http.get(url, headers: await _getHeaders()).timeout(_timeout);
     if (response.statusCode == 200) {
@@ -165,5 +203,46 @@ class ApiService {
       return data.map((e) => Map<String, dynamic>.from(e)).toList();
     }
     throw Exception('Failed to load session messages: ${response.statusCode}');
+  }
+
+  // --- Assessment Operations ---
+  static Future<Map<String, dynamic>> submitWHO5(int score, List<int> answers) async {
+    final url = Uri.parse('$baseUrl/assessments/who5');
+    final response = await http.post(
+      url,
+      headers: await _getHeaders(),
+      body: jsonEncode({
+        'score': score,
+        'answers': answers,
+      }),
+    ).timeout(_timeout);
+
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body);
+    }
+    throw Exception('Failed to submit assessment: ${response.body}');
+  }
+
+  static Future<Map<String, dynamic>?> getLatestWHO5() async {
+    final url = Uri.parse('$baseUrl/assessments/who5/latest');
+    final response = await http.get(url, headers: await _getHeaders()).timeout(_timeout);
+
+    if (response.statusCode == 200) {
+      final body = response.body;
+      if (body == 'null' || body.isEmpty) return null;
+      return jsonDecode(body);
+    }
+    throw Exception('Failed to get latest assessment: ${response.statusCode}');
+  }
+
+  static Future<List<Map<String, dynamic>>> getWHO5History() async {
+    final url = Uri.parse('$baseUrl/assessments/who5/history');
+    final response = await http.get(url, headers: await _getHeaders()).timeout(_timeout);
+
+    if (response.statusCode == 200) {
+      List<dynamic> data = jsonDecode(response.body);
+      return data.map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    throw Exception('Failed to load assessment history: ${response.statusCode}');
   }
 }
